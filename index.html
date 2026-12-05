@@ -244,7 +244,7 @@ footer{padding:20px 40px;border-top:1px solid var(--border);font-size:10px;color
   <div class="scorecards">
     <div class="scorecard"><div class="sc-label">Artículos con Stock</div><div class="sc-value" id="scArts">—</div><div class="sc-sub">artículos distintos</div></div>
     <div class="scorecard"><div class="sc-label">Stock Total</div><div class="sc-value" id="scStock">—</div><div class="sc-sub">unidades en sistema</div></div>
-    <div class="scorecard"><div class="sc-label">Rotación</div><div class="sc-value" id="scRot">—</div><div class="sc-sub">vendido / comprado</div></div>
+    <div class="scorecard"><div class="sc-label">Rotación</div><div class="sc-value" id="scRot">—</div><div class="sc-sub" id="scRotSub">vendido / comprado</div></div>
     <div class="scorecard"><div class="sc-label">Stock Crítico</div><div class="sc-value" id="scCrit">—</div><div class="sc-sub">artículos &lt;2 semanas</div></div>
     <div class="scorecard"><div class="sc-label">Compras Período</div><div class="sc-value" id="scCompras">—</div><div class="sc-sub">unidades ingresadas</div></div>
     <div class="scorecard"><div class="sc-label">Velocidad Promedio</div><div class="sc-value" id="scVel">—</div><div class="sc-sub">unidades / semana</div></div>
@@ -281,11 +281,11 @@ footer{padding:20px 40px;border-top:1px solid var(--border);font-size:10px;color
       <div class="chart-wrap"><canvas id="coberturaChart"></canvas></div>
     </div>
     <div class="chart-card">
-      <div class="chart-header"><div><div class="chart-title">Rotación por Marca</div><div class="chart-subtitle">Vendido / Comprado en el período</div></div></div>
+      <div class="chart-header"><div><div class="chart-title">Rotación por Marca</div><div class="chart-subtitle" id="rotSub">Vendido / Comprado en el período</div></div></div>
       <div class="chart-wrap"><canvas id="rotacionChart"></canvas></div>
     </div>
     <div class="chart-card">
-      <div class="chart-header"><div><div class="chart-title">Stock Valorizado por Marca</div><div class="chart-subtitle">Valor del stock a costo (PPC)</div></div></div>
+      <div class="chart-header"><div><div class="chart-title">Stock Valorizado por Marca</div><div class="chart-subtitle">Valor del stock a costo (PPC) · unidades junto a cada marca</div></div></div>
       <div class="chart-wrap"><canvas id="valStockMarcaChart"></canvas></div>
     </div>
   </div>
@@ -737,6 +737,9 @@ async function refrescarStock(){
 
 let rawStock=[],rawCompras=[],rawVentas=[],rawBI=[],rawCostos=[];
 let articulosData={};
+// Rotación: con temporada elegida se mide sobre TODA la temporada (vendido total / comprado total),
+// sin el rango de fechas; si no, vendido / comprado dentro del rango. rotTemp guarda esos totales por artículo.
+let rotTemp={},rotModoTemp=false;
 let charts={};
 let ventasAgrup='dia';
 
@@ -1000,6 +1003,8 @@ function buildArticulosData(){
   buildBIMap();buildCostosMap();ppcCache.key=null;buildPPC();
   function ensure(a,info){if(!articulosData[a])articulosData[a]={stock:0,compras:0,vendido:0,ingreso:0,costo:0,sinCosto:0,valorStock:0,marca:info.marca,rubro:info.rubro,temporada:info.temporada};return articulosData[a];}
   function pass(info){if(f.rubro&&info.rubro!==f.rubro)return false;if(f.temporadas.length&&f.temporadas.indexOf(info.temporada)<0)return false;if(f.marcas.length&&f.marcas.indexOf(info.marca)<0)return false;return true;}
+  rotTemp={};rotModoTemp=f.temporadas.length>0;
+  function rt(info){if(!rotTemp[info.articulo])rotTemp[info.articulo]={v:0,c:0,marca:info.marca};return rotTemp[info.articulo];}
   rawStock.forEach(r=>{
     const sku=String(r.sku||'').trim().toUpperCase();const info=parseArticulo(sku);if(!info||!pass(info))return;
     const a=ensure(info.articulo,info);const units=parseNum(r.stk_local);a.stock+=units;
@@ -1007,21 +1012,26 @@ function buildArticulosData(){
   });
   rawCompras.forEach(r=>{
     const sku=String(r['Código (SKU)']||'').trim().toUpperCase();const info=parseArticulo(sku);if(!info||!pass(info))return;
-    const d=parseDate(r['Fecha compra']);if(!d||d<from||d>to)return;
+    const d=parseDate(r['Fecha compra']);const enRango=!!d&&d>=from&&d<=to;
+    if(rotModoTemp||enRango)rt(info).c+=parseNum(r['Cantidad']);
+    if(!enRango)return;
     const a=ensure(info.articulo,info);a.compras+=parseNum(r['Cantidad']);
   });
   rawVentas.forEach(r=>{
     const sku=String(r.sku||'').trim().toUpperCase();const info=parseArticulo(sku);if(!info||!pass(info))return;
-    const d=parseDate(r.fecha);if(!d||d<from||d>to)return;
+    const d=parseDate(r.fecha);const enRango=!!d&&d>=from&&d<=to;
+    if(rotModoTemp||enRango)rt(info).v+=parseNum(r.cantidad);
+    if(!enRango)return;
     const a=ensure(info.articulo,info);const cant=parseNum(r.cantidad);
     a.vendido+=cant;a.ingreso+=parseNum(r.total);
     const c=getCost(sku);if(c!=null)a.costo+=c*cant;else a.sinCosto+=cant;
   });
   const semanas=Math.max(1,Math.round((to-from)/(7*24*3600*1000)));
-  Object.values(articulosData).forEach(d=>{
+  Object.entries(articulosData).forEach(([art,d])=>{
     d.velocidad=d.vendido/semanas;
     d.cobertura=d.velocidad>0?d.stock/d.velocidad:(d.stock>0?999:0);
-    d.rotacion=d.compras>0?d.vendido/d.compras:null;
+    const rr=rotTemp[art]||{v:0,c:0};
+    d.rotacion=rr.c>0?rr.v/rr.c:null;
     d.margen=d.ingreso-d.costo;
     d.margenPct=d.ingreso>0?(d.margen/d.ingreso*100):null;
   });
@@ -1063,7 +1073,9 @@ function renderScorecards(arts){
   const cob=totalVendido>0?((totalVendido-sinCosto)/totalVendido*100):0;
   document.getElementById('scArts').textContent=fmtN(conStock);
   document.getElementById('scStock').textContent=fmtN(totalStock);
-  document.getElementById('scRot').textContent=totalCompras>0?(totalVendido/totalCompras*100).toFixed(0)+'%':'—';
+  const rg=rotGlobal();
+  document.getElementById('scRot').textContent=rg.c>0?(rg.v/rg.c*100).toFixed(0)+'%':'—';
+  document.getElementById('scRotSub').textContent=rotModoTemp?'vendido / comprado de la temporada':'vendido / comprado';
   document.getElementById('scCrit').textContent=fmtN(criticos);
   document.getElementById('scCompras').textContent=fmtN(totalCompras);
   document.getElementById('scVel').textContent=velAvg;
@@ -1127,29 +1139,31 @@ function renderCoberturaChart(arts){
   });
 }
 
+function rotGlobal(){let v=0,c=0;Object.values(rotTemp).forEach(x=>{v+=x.v;c+=x.c;});return{v,c};}
 function renderRotacionChart(arts){
-  const byM={};arts.forEach(([,d])=>{if(!d.marca)return;if(!byM[d.marca])byM[d.marca]={v:0,c:0};byM[d.marca].v+=d.vendido;byM[d.marca].c+=d.compras;});
-  const entries=Object.entries(byM).filter(([,d])=>d.c>0).map(([m,d])=>({m,r:d.v/d.c*100})).sort((a,b)=>b.r-a.r);
+  const byM={};Object.values(rotTemp).forEach(x=>{if(!x.marca)return;if(!byM[x.marca])byM[x.marca]={v:0,c:0};byM[x.marca].v+=x.v;byM[x.marca].c+=x.c;});
+  document.getElementById('rotSub').textContent=rotModoTemp?'Vendido / Comprado de toda la temporada elegida (sin rango de fechas)':'Vendido / Comprado en el período';
+  const entries=Object.entries(byM).filter(([,d])=>d.c>0).map(([m,d])=>({m,r:d.v/d.c*100,v:d.v,c:d.c})).sort((a,b)=>b.r-a.r);
   const colors=entries.map(e=>e.r>=80?'#8fbe9e':e.r>=50?'#d4a853':'#e07060');
   if(charts.rotacion)charts.rotacion.destroy();
   charts.rotacion=new Chart(document.getElementById('rotacionChart'),{
     type:'bar',
     data:{labels:entries.map(e=>e.m),datasets:[{label:'Rotación %',data:entries.map(e=>Math.round(e.r)),backgroundColor:colors.map(c=>c+'b0'),borderColor:colors,borderWidth:1}]},
-    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>` Rotación: ${ctx.parsed.x}%`}}},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>{const e=entries[ctx.dataIndex];return [` Rotación: ${ctx.parsed.x}%`,` Vendido: ${fmtN(e.v)} u · Comprado: ${fmtN(e.c)} u`];}}}},
       scales:{x:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#5a5750',font:{family:'DM Mono',size:10},callback:v=>v+'%'},max:120},y:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#f0ede8',font:{family:'DM Mono',size:10}}}}}
   });
 }
 
 function renderValStockMarca(arts){
-  const byM={};arts.forEach(([,d])=>{if(!d.marca)return;byM[d.marca]=(byM[d.marca]||0)+(d.valorStock||0);});
+  const byM={},qM={};arts.forEach(([,d])=>{if(!d.marca)return;byM[d.marca]=(byM[d.marca]||0)+(d.valorStock||0);qM[d.marca]=(qM[d.marca]||0)+(d.stock||0);});
   const entries=Object.entries(byM).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
   const palette=['#d4a853','#7ba8cc','#8fbe9e','#a78bfa','#e8c547','#e07060'];
   const colors=entries.map((_,i)=>palette[i%palette.length]);
   if(charts.valStockMarca)charts.valStockMarca.destroy();
   charts.valStockMarca=new Chart(document.getElementById('valStockMarcaChart'),{
     type:'bar',
-    data:{labels:entries.map(e=>e[0]),datasets:[{label:'Valor stock',data:entries.map(e=>Math.round(e[1])),backgroundColor:colors.map(c=>c+'b0'),borderColor:colors,borderWidth:1}]},
-    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>' '+fmtARS(ctx.parsed.x)}}},
+    data:{labels:entries.map(e=>e[0]+' · '+fmtN(qM[e[0]])+' u'),datasets:[{label:'Valor stock',data:entries.map(e=>Math.round(e[1])),backgroundColor:colors.map(c=>c+'b0'),borderColor:colors,borderWidth:1}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>{const m=entries[ctx.dataIndex][0];return [' '+fmtARS(ctx.parsed.x),' '+fmtN(qM[m])+' unidades en stock'];}}}},
       scales:{x:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#5a5750',font:{family:'DM Mono',size:10},callback:v=>fmtK(v)}},y:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#f0ede8',font:{family:'DM Mono',size:10}}}}}
   });
 }
@@ -1200,7 +1214,7 @@ async function runAI(){
   const resumen={
     periodo:rango,total_articulos:arts.length,total_stock:totalStock,total_vendido:totalVendido,total_compras:totalCompras,
     valor_stock_a_costo:Math.round(valStock),
-    rotacion_global:totalCompras>0?(totalVendido/totalCompras*100).toFixed(0)+'%':'sin compras',
+    rotacion_global:(()=>{const rg=rotGlobal();return rg.c>0?(rg.v/rg.c*100).toFixed(0)+'%'+(rotModoTemp?' (toda la temporada)':''):'sin compras';})(),
     pareto:`Top 20% artículos (${top20} de ${arts.length}) = ${totalVendido>0?(top20V/totalVendido*100).toFixed(1):0}% de ventas`,
     top_articulos:sortedArts.slice(0,8).map(([a,d])=>`${a}:${fmtN(d.vendido)}u`),
     criticos_reposicion:criticos.slice(0,8),baja_rotacion:bajaRot.slice(0,8)
