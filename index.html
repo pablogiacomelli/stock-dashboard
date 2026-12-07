@@ -76,6 +76,12 @@ main{padding:28px 40px}
 .charts-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px}
 .chart-full{grid-column:1/-1}
 .chart-card{background:var(--surface);border:1px solid var(--border);padding:22px}
+.vsm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 14px}.vsm-chips .preset-btn{padding:4px 9px}
+.vsm-tot{background:var(--surface2);border:1px solid var(--border2);color:var(--accent);font-family:var(--font-mono);font-size:12px;padding:7px 12px;cursor:pointer;white-space:nowrap;text-align:right;line-height:1.5}.vsm-tot:hover{border-color:var(--accent)}
+.vsm-body{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:22px;align-items:start}
+.vsm-lista-tit{display:flex;justify-content:space-between;gap:10px;font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-bottom:8px}.vsm-x{color:var(--accent);cursor:pointer;text-decoration:underline}
+.vsm-totrow td{font-weight:600;color:var(--accent);border-top:1px solid var(--border2)}
+@media(max-width:900px){.vsm-body{grid-template-columns:1fr}}
 .chart-header{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px;gap:12px;flex-wrap:wrap}
 .chart-title{font-family:var(--font-display);font-size:14px;font-weight:300;letter-spacing:-.01em;color:var(--text)}
 .chart-subtitle{font-size:10px;color:var(--muted2);font-family:var(--font-mono);margin-top:3px}
@@ -284,9 +290,17 @@ footer{padding:20px 40px;border-top:1px solid var(--border);font-size:10px;color
       <div class="chart-header"><div><div class="chart-title">Rotación por Marca</div><div class="chart-subtitle" id="rotSub">Vendido / Comprado en el período</div></div></div>
       <div class="chart-wrap"><canvas id="rotacionChart"></canvas></div>
     </div>
-    <div class="chart-card">
-      <div class="chart-header"><div><div class="chart-title">Stock Valorizado por Marca</div><div class="chart-subtitle">Valor del stock a costo (PPC) · unidades junto a cada marca</div></div></div>
-      <div class="chart-wrap"><canvas id="valStockMarcaChart"></canvas></div>
+    <div class="chart-card chart-full">
+      <div class="chart-header"><div><div class="chart-title">Stock Valorizado por Marca</div><div class="chart-subtitle">Valor del stock a costo (PPC) · elegí una, varias o todas las temporadas · tocá una marca para ver su desagregado</div></div>
+        <button type="button" class="vsm-tot" id="vsmTot" title="Ver el desagregado de todas las marcas">—</button></div>
+      <div class="vsm-chips" id="vsmChips"></div>
+      <div class="vsm-body">
+        <div class="chart-wrap"><canvas id="valStockMarcaChart"></canvas></div>
+        <div class="vsm-lista">
+          <div class="vsm-lista-tit"><span id="vsmListaTit">Stock por temporada · todas las marcas</span><span class="vsm-x" id="vsmX" hidden title="Volver a todas las marcas">× todas las marcas</span></div>
+          <table class="data-table"><thead><tr><th>Temporada</th><th class="td-num">Unidades</th><th class="td-num">Valorizado</th><th class="td-num">% valor</th></tr></thead><tbody id="vsmBody"><tr><td colspan="4" class="empty-state">—</td></tr></tbody></table>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1154,19 +1168,59 @@ function renderRotacionChart(arts){
   });
 }
 
-function renderValStockMarca(arts){
-  const byM={},qM={};arts.forEach(([,d])=>{if(!d.marca)return;byM[d.marca]=(byM[d.marca]||0)+(d.valorStock||0);qM[d.marca]=(qM[d.marca]||0)+(d.stock||0);});
-  const entries=Object.entries(byM).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
+// ===== Stock valorizado por marca con filtro propio de temporadas =====
+// vsmSel: temporadas elegidas en la tarjeta (vacío = todas). vsmMarca: marca tocada (null = todas).
+let vsmSel=new Set(),vsmMarca=null,vsmEntries=[];
+function tempKey(t){const m=/^([IV])(\d+)$/.exec(t||'');if(!m)return -1;const y=+m[2];return m[1]==='I'?y*2:y*2-1;}
+function vsmDatos(){
+  const f=getFilters();const out={};// marca -> temporada -> {q,v}
+  rawStock.forEach(r=>{
+    const sku=String(r.sku||'').trim().toUpperCase();const info=parseArticulo(sku);if(!info)return;
+    if(f.rubro&&info.rubro!==f.rubro)return;if(f.marcas.length&&f.marcas.indexOf(info.marca)<0)return;
+    if(f.temporadas.length&&f.temporadas.indexOf(info.temporada)<0)return;
+    const q=parseNum(r.stk_local);if(!q)return;const c=getCost(sku);
+    const m=info.marca||'—',t=info.temporada||'—';
+    out[m]=out[m]||{};out[m][t]=out[m][t]||{q:0,v:0};out[m][t].q+=q;if(c!=null)out[m][t].v+=c*q;
+  });
+  return out;
+}
+function renderValStockMarca(){
+  const datos=vsmDatos();
+  const temps=[...new Set(Object.values(datos).flatMap(o=>Object.keys(o)))].sort((a,b)=>tempKey(b)-tempKey(a)||a.localeCompare(b));
+  [...vsmSel].forEach(t=>{if(temps.indexOf(t)<0)vsmSel.delete(t);});
+  const elegidas=vsmSel.size?temps.filter(t=>vsmSel.has(t)):temps;
+  document.getElementById('vsmChips').innerHTML=`<button type="button" class="preset-btn${vsmSel.size?'':' active'}" data-vsm="">Todas</button>`+temps.map(t=>`<button type="button" class="preset-btn${vsmSel.has(t)?' active':''}" data-vsm="${t}">${t}</button>`).join('');
+  const byM={};
+  Object.entries(datos).forEach(([m,o])=>{elegidas.forEach(t=>{if(!o[t])return;byM[m]=byM[m]||{q:0,v:0};byM[m].q+=o[t].q;byM[m].v+=o[t].v;});});
+  if(vsmMarca&&!byM[vsmMarca])vsmMarca=null;
+  vsmEntries=Object.entries(byM).filter(([,d])=>d.q>0||d.v>0).sort((a,b)=>b[1].v-a[1].v);
+  const totQ=vsmEntries.reduce((s,[,d])=>s+d.q,0),totV=vsmEntries.reduce((s,[,d])=>s+d.v,0);
+  document.getElementById('vsmTot').innerHTML=`Total ${vsmSel.size?elegidas.join(' + '):'todas las temporadas'}<br><b>${fmtARS(totV)}</b> · <b>${fmtN(totQ)} u</b>`;
   const palette=['#d4a853','#7ba8cc','#8fbe9e','#a78bfa','#e8c547','#e07060'];
-  const colors=entries.map((_,i)=>palette[i%palette.length]);
+  const colors=vsmEntries.map(([m],i)=>{const c=palette[i%palette.length];return vsmMarca&&m!==vsmMarca?c+'40':c+'b0';});
   if(charts.valStockMarca)charts.valStockMarca.destroy();
   charts.valStockMarca=new Chart(document.getElementById('valStockMarcaChart'),{
     type:'bar',
-    data:{labels:entries.map(e=>e[0]+' · '+fmtN(qM[e[0]])+' u'),datasets:[{label:'Valor stock',data:entries.map(e=>Math.round(e[1])),backgroundColor:colors.map(c=>c+'b0'),borderColor:colors,borderWidth:1}]},
-    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>{const m=entries[ctx.dataIndex][0];return [' '+fmtARS(ctx.parsed.x),' '+fmtN(qM[m])+' unidades en stock'];}}}},
+    data:{labels:vsmEntries.map(([m,d])=>m+' · '+fmtN(d.q)+' u'),datasets:[{label:'Valor stock',data:vsmEntries.map(([,d])=>Math.round(d.v)),backgroundColor:colors,borderColor:vsmEntries.map((_,i)=>palette[i%palette.length]),borderWidth:1}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,
+      onClick:(e,els)=>{if(!els.length)return;const m=vsmEntries[els[0].index][0];vsmMarca=(vsmMarca===m?null:m);renderValStockMarca();},
+      onHover:(e,els)=>{e.native.target.style.cursor=els.length?'pointer':'default';},
+      plugins:{legend:{display:false},tooltip:{backgroundColor:'#171714',borderColor:'rgba(255,255,255,.12)',borderWidth:1,titleColor:'#f0ede8',bodyColor:'#9a9690',callbacks:{label:ctx=>{const d=vsmEntries[ctx.dataIndex][1];return [' '+fmtARS(d.v),' '+fmtN(d.q)+' unidades en stock',' Tocá para ver por temporada'];}}}},
       scales:{x:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#5a5750',font:{family:'DM Mono',size:10},callback:v=>fmtK(v)}},y:{grid:{color:'rgba(255,255,255,.03)'},ticks:{color:'#f0ede8',font:{family:'DM Mono',size:10}}}}}
   });
+  // listado por temporada (de la marca tocada o de todas)
+  const filas=elegidas.map(t=>{let q=0,v=0;Object.entries(datos).forEach(([m,o])=>{if(vsmMarca&&m!==vsmMarca)return;if(o[t]){q+=o[t].q;v+=o[t].v;}});return{t,q,v};}).filter(x=>x.q||x.v);
+  const lq=filas.reduce((s,x)=>s+x.q,0),lv=filas.reduce((s,x)=>s+x.v,0);
+  document.getElementById('vsmListaTit').textContent='Stock por temporada · '+(vsmMarca?'marca '+vsmMarca:'todas las marcas');
+  document.getElementById('vsmX').hidden=!vsmMarca;
+  document.getElementById('vsmBody').innerHTML=(filas.map(x=>`<tr><td>${x.t}</td><td class="td-num">${fmtN(x.q)}</td><td class="td-num">${fmtARS(x.v)}</td><td class="td-num">${lv>0?(x.v/lv*100).toFixed(1)+'%':'—'}</td></tr>`).join('')||'<tr><td colspan="4" class="empty-state">Sin stock</td></tr>')
+    +(filas.length?`<tr class="vsm-totrow"><td>Total</td><td class="td-num">${fmtN(lq)}</td><td class="td-num">${fmtARS(lv)}</td><td class="td-num">100%</td></tr>`:'');
 }
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-vsm]');
+  if(b){const t=b.dataset.vsm;if(!t)vsmSel.clear();else if(vsmSel.has(t))vsmSel.delete(t);else vsmSel.add(t);renderValStockMarca();return;}
+  if(e.target.closest('#vsmX')||e.target.closest('#vsmTot')){vsmMarca=null;renderValStockMarca();}
+});
 
 function renderAlertas(arts){
   const criticos=arts.filter(([,d])=>d.velocidad>0.1&&d.cobertura<2).sort((a,b)=>a[1].cobertura-b[1].cobertura).slice(0,10);
