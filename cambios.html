@@ -88,6 +88,9 @@ tr.gris td{color:#9aa0a6}
     <p class="sub">Escribí el modelo o el SKU (por ejemplo <b>helena</b>) y elegí la variante exacta: color y talle.</p>
     <div class="barra"><input id="qDev" placeholder="Modelo o SKU del artículo que devuelve"><button class="pri" id="btnDev">Buscar</button></div>
     <div id="resDev"></div>
+    <p class="sub" style="margin-top:14px">¿La compra fue en la <b>tienda online</b>? Buscala por número de orden, nombre o DNI y tocá el artículo que cambia: toma el precio que pagó.</p>
+    <div class="barra"><input id="qCamTN" placeholder="N° de orden, nombre o DNI de la clienta"><button class="sec" id="btnCamTN">Buscar orden de Tienda Nube</button></div>
+    <div id="resCamTN"></div>
     <div id="listaDev"></div>
   </div>
 
@@ -173,7 +176,7 @@ var LOGIN = 'https://n8n.mahra-ai.online/webhook/panel-acceso';
 var sesion = null, INI = null;
 var PRUEBA = (/[?&]prueba=([^&#]+)/.exec(location.search) || [])[1] || ''; // solo consultas, para verificar el panel
 var C = nuevoCambio();
-function nuevoCambio(){ return { uid: uid(), devuelve: [], lleva: [], clienta: null, origen: '' }; }
+function nuevoCambio(){ return { uid: uid(), devuelve: [], lleva: [], clienta: null, origen: '', tn: null }; }
 function uid(){ try { return crypto.randomUUID(); } catch(e){ return 'c' + Date.now() + Math.random().toString(36).slice(2); } }
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -275,10 +278,10 @@ $('qLle').addEventListener('keydown', function(e){ if (e.key === 'Enter') $('btn
 function elegirVariante(v, lado){
   var item = { id: v.id, sku: v.sku, detalle: v.detalle || v.producto, precio: v.precio, stock: v.stock, precio_lista: v.precio };
   C[lado].push(item);
-  if (lado === 'devuelve' && C.devuelve.length === 1) cargarCompras(v.sku);
+  if (lado === 'devuelve' && C.devuelve.length === 1 && !C.tn) cargarCompras(v.sku);
   pintarTodo();
 }
-function quitar(lado, i){ C[lado].splice(i, 1); if (lado === 'devuelve' && !C.devuelve.length){ $('resCompras').innerHTML = '<p class="sub">Primero elegí el artículo que devuelve.</p>'; } pintarTodo(); }
+function quitar(lado, i){ C[lado].splice(i, 1); if (lado === 'devuelve' && !C.devuelve.length && C.tn){ C.tn = null; C.origen = ''; $('resCamTN').innerHTML = ''; } else if (C.tn) pintarCamTN(); if (lado === 'devuelve' && !C.devuelve.length){ $('resCompras').innerHTML = '<p class="sub">Primero elegí el artículo que devuelve.</p>'; } pintarTodo(); }
 
 function pintarLista(lado, cont){
   var html = C[lado].map(function(x, i){
@@ -342,7 +345,81 @@ $('btnCli').addEventListener('click', function(){
   }).catch(function(e){ if (e.message !== 'sin sesión') cont.innerHTML = '<div class="msg err">' + esc(e.message) + '</div>'; });
 });
 $('qCli').addEventListener('keydown', function(e){ if (e.key === 'Enter') $('btnCli').click(); });
-$('btnCF').addEventListener('click', function(){ C.clienta = { id: 0, nombre: '', apellido: '', documento: '', sinIdentificar: true }; C.origen = ''; pintarTodo(); });
+$('btnCF').addEventListener('click', function(){ C.clienta = { id: 0, nombre: '', apellido: '', documento: '', sinIdentificar: true }; C.origen = C.tn ? C.tn.origen : ''; pintarTodo(); });
+
+// ---- cambio de una compra de Tienda Nube (10/12/2026, Pablo): por numero de orden, al precio que pago ----
+// El origen empieza con "Tienda online #N" y lleva la marca (orden TN id): asi el flujo descuenta lo ya cambiado o devuelto de esa orden.
+$('btnCamTN').addEventListener('click', function(){
+  var q = $('qCamTN').value.replace('#', '').trim(), cont = $('resCamTN');
+  if (q.length < 3){ cont.innerHTML = '<div class="msg av">Escribí al menos 3 letras o números.</div>'; return; }
+  if (C.tn && C.devuelve.length && !confirm('Ya hay artículos de la orden #' + C.tn.orden.numero + ' cargados en este cambio. ¿Buscar otra orden?')) return;
+  cont.innerHTML = '<p class="sub">Buscando órdenes en Tienda Nube…</p>';
+  api({ accion:'ordenes_tn_dev', q: q }).then(function(j){
+    if (!j.ok) throw new Error(j.error || 'error');
+    var os = j.ordenes || [];
+    if (!os.length){ cont.innerHTML = '<div class="msg av">No encontré órdenes de "' + esc(q) + '" en Tienda Nube.</div>'; return; }
+    cont.innerHTML = '<div class="scroll"><table><thead><tr><th>Orden</th><th>Compra</th><th>SKU</th><th>Clienta</th><th>DNI/CUIT</th><th class="der">Total</th><th>Estado</th></tr></thead><tbody>' +
+      os.map(function(o, i){
+        var canc = o.estado === 'cancelled';
+        var t = canc ? '<span class="tag t-r">cancelada</span>' : (PAGO_TN[o.pago] ? '<span class="tag ' + PAGO_TN[o.pago][0] + '">' + PAGO_TN[o.pago][1] + '</span>' : '');
+        if ((o.devoluciones || []).length) t += ' <span class="tag t-g">ya devolvió ' + esc(o.devoluciones.map(function(d){ return d.devuelve; }).join(', ')) + '</span>';
+        if (!canc && o.factura) t += ' <span class="tag t-r">FACTURADA</span>';
+        var mot = canc ? 'Si no se le devolvió el pago, va por la pestaña Devolución.' : (o.motivo || '');
+        return '<tr class="' + (o.se_puede ? 'clic' : 'gris') + '" data-i="' + i + '"><td>#' + esc(o.numero) + '</td><td>' + fecha(o.fecha) + '</td><td class="mono">' + skusHtml(o.articulos) + '</td><td>' + esc(o.clienta) + '</td><td class="mono">' + esc(o.documento) + '</td><td class="der">' + money(o.total) + '</td><td>' + t + (mot ? '<div class="sub" style="margin:0">' + esc(mot) + '</div>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    Array.prototype.forEach.call(cont.querySelectorAll('tr.clic'), function(tr){
+      tr.addEventListener('click', function(){ elegirOrdenCam(os[Number(tr.dataset.i)]); });
+    });
+  }).catch(function(e){ if (e.message !== 'sin sesión') cont.innerHTML = '<div class="msg err">No se pudo buscar: ' + esc(e.message) + '</div>'; });
+});
+$('qCamTN').addEventListener('keydown', function(e){ if (e.key === 'Enter') $('btnCamTN').click(); });
+function elegirOrdenCam(o){
+  if (C.devuelve.length && !confirm('Se quitan los artículos a devolver que ya elegiste. ¿Seguir con la orden #' + o.numero + '?')) return;
+  var cont = $('resCamTN');
+  cont.innerHTML = '<p class="sub">Leyendo la orden #' + esc(o.numero) + '…</p>';
+  api({ accion:'orden_tn_dev', id: o.id }).then(function(j){
+    if (!j.ok) throw new Error(j.error || 'error');
+    var r = j.orden, fs = j.fichas || [];
+    C.devuelve = []; C.tn = { orden: r, lineas: j.lineas || [], origen: 'Tienda online #' + r.numero + ' del ' + fecha(r.fecha) + ' (orden TN ' + r.id + ')' };
+    C.origen = C.tn.origen; C.clienta = null;
+    if (fs.length === 1) C.clienta = fs[0];
+    else if (!fs.length && r.clienta && r.documento){
+      var nn = partirNombre(r.clienta), doc = String(r.documento).replace(/\D/g, '');
+      C.clienta = { id: 0, nombre: nn.nombre, apellido: nn.apellido, documento: doc, correo: r.correo || '', telefono: '', tipo_documento: doc.length >= 11 ? 80 : 96 };
+    }
+    $('resDev').innerHTML = ''; $('resCli').innerHTML = ''; $('resultado').innerHTML = '';
+    $('resCompras').innerHTML = '<p class="sub">Compra de la tienda online, orden #' + esc(r.numero) + '.' + (C.clienta ? '' : ' Buscá abajo la ficha de la clienta (' + esc(r.clienta) + ', DNI ' + esc(r.documento || 'sin dato') + ').') + '</p>';
+    var ls = C.tn.lineas.filter(function(l){ return l.disponible > 0 && l.id; });
+    if (r.se_puede && C.tn.lineas.length === 1 && ls.length === 1 && ls[0].disponible === 1) agregarDeOrden(ls[0]); else pintarTodo();
+    pintarCamTN();
+  }).catch(function(e){ if (e.message !== 'sin sesión') cont.innerHTML = '<div class="msg err">No se pudo leer la orden: ' + esc(e.message) + '</div>'; });
+}
+function elegidosDeOrden(sku){ return C.devuelve.filter(function(x){ return x.tn && x.sku === sku; }).length; }
+function agregarDeOrden(l){
+  C.devuelve.push({ id: l.id, sku: l.sku, detalle: l.detalle, precio: l.precio, precio_lista: l.precio_lista, stock: 0, tn: true });
+  pintarTodo();
+}
+function pintarCamTN(){
+  var cont = $('resCamTN'); if (!C.tn) return;
+  var o = C.tn.orden, av = '';
+  if (!o.se_puede) av = '<div class="msg err">' + esc(o.motivo) + '</div>';
+  else {
+    if (o.factura) av += CARTEL_FACT.replace('</div>', '<div style="font-weight:400;font-size:13px;margin-top:4px">' + esc(o.factura) + (o.nota_credito ? ' · ya tiene ' + esc(o.nota_credito) : ' · sin nota de crédito') + '</div></div>');
+    else if (o.factura_sin_dato) av += '<div class="msg av">No pude comprobar si la orden está facturada: revisalo en EcommApp antes de registrar.</div>';
+    if (o.descuento) av += '<div class="msg av">La orden tuvo ' + String(o.descuento).replace('.', ',') + '% de descuento: el precio pagado ya lo incluye. Si cambia por el mismo modelo, revisá el precio del que se lleva para no cobrarle la diferencia.</div>';
+  }
+  cont.innerHTML = '<div class="elegido"><b>Orden TN #' + esc(o.numero) + '</b><span>Compra ' + fecha(o.fecha) + '</span><span>' + esc(o.clienta) + '</span><span>Pagó ' + money(o.total) + ' (' + esc(o.forma_pago) + ')</span></div>' + av +
+    '<div class="scroll"><table><thead><tr><th>SKU</th><th>Artículo</th><th class="der">Compró</th><th class="der">Lista</th><th class="der">Pagó c/u</th><th></th></tr></thead><tbody>' +
+    C.tn.lineas.map(function(l, i){
+      var libre = l.disponible - elegidosDeOrden(l.sku);
+      var ya = l.devuelto_antes ? ' <span class="tag t-p">ya cambió o devolvió ' + l.devuelto_antes + '</span>' : '';
+      var sinInv = !l.id ? ' <span class="tag t-r">no está en el inventario</span>' : '';
+      return '<tr><td class="mono">' + esc(l.sku) + '</td><td>' + esc(l.detalle) + ya + sinInv + '</td><td class="der">' + l.cantidad + '</td><td class="der">' + money(l.precio_lista) + '</td><td class="der"><b>' + money(l.precio) + '</b></td><td>' + (o.se_puede && l.id && libre > 0 ? '<button class="sec" data-cam="' + i + '">Cambia este</button>' : (elegidosDeOrden(l.sku) ? '✓' : '—')) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  Array.prototype.forEach.call(cont.querySelectorAll('button[data-cam]'), function(b){
+    b.addEventListener('click', function(){ agregarDeOrden(C.tn.lineas[Number(b.dataset.cam)]); pintarCamTN(); });
+  });
+}
 
 // ---- resumen ----
 function totales(){
@@ -357,7 +434,7 @@ function pintarTodo(){
   if (C.clienta){
     var nom = C.clienta.sinIdentificar ? 'Sin identificar (Consumidor final)' : (C.clienta.nombre + ' ' + C.clienta.apellido).trim();
     ce.innerHTML = '<div class="elegido"><b>' + esc(nom) + '</b>' + (C.clienta.documento ? ' <span class="mono">' + esc(C.clienta.documento) + '</span>' : '') + (C.origen ? ' <span class="sub" style="margin:0">· ' + esc(C.origen) + '</span>' : '') + (C.clienta.id ? ' <span class="tag t-c">ficha EcommApp</span>' : (C.clienta.sinIdentificar ? '' : ' <span class="tag t-p">sin ficha: se crea en EcommApp</span>')) + '<span style="flex:1"></span><button class="dan" id="btnQuitarCli">Cambiar</button></div>';
-    $('btnQuitarCli').addEventListener('click', function(){ C.clienta = null; C.origen = ''; pintarTodo(); });
+    $('btnQuitarCli').addEventListener('click', function(){ C.clienta = null; C.origen = C.tn ? C.tn.origen : ''; pintarTodo(); });
   } else ce.innerHTML = '';
   var t = totales();
   $('totDev').textContent = money(t.dev); $('totLle').textContent = money(t.lle); $('totDif').textContent = money(Math.abs(t.dif));
@@ -373,7 +450,7 @@ function pintarTodo(){
 
 $('selResp').addEventListener('change', function(){ try { localStorage.setItem('mahra_cambios_resp', $('selResp').value); } catch(e){} });
 $('btnLimpiar').addEventListener('click', function(){ if (C.devuelve.length + C.lleva.length && !confirm('¿Borrar lo cargado y empezar un cambio nuevo?')) return; reiniciar(); });
-function reiniciar(){ C = nuevoCambio(); COMPRAS = []; ['resDev','resLle','resCli','resultado'].forEach(function(id){ $(id).innerHTML = ''; }); $('resCompras').innerHTML = '<p class="sub">Primero elegí el artículo que devuelve.</p>'; $('qDev').value = ''; $('qLle').value = ''; $('qCli').value = ''; $('txtObs').value = ''; $('selForma').value = ''; pintarTodo(); window.scrollTo(0, 0); }
+function reiniciar(){ C = nuevoCambio(); COMPRAS = []; ['resDev','resCamTN','resLle','resCli','resultado'].forEach(function(id){ $(id).innerHTML = ''; }); $('resCompras').innerHTML = '<p class="sub">Primero elegí el artículo que devuelve.</p>'; $('qDev').value = ''; $('qCamTN').value = ''; $('qLle').value = ''; $('qCli').value = ''; $('txtObs').value = ''; $('selForma').value = ''; pintarTodo(); window.scrollTo(0, 0); }
 
 $('btnRegistrar').addEventListener('click', function(){
   var t = totales(), res = $('resultado');
@@ -386,7 +463,7 @@ $('btnRegistrar').addEventListener('click', function(){
   if (t.dif < 0 && C.clienta && C.clienta.sinIdentificar) falta.push('identificar a la clienta (tiene saldo a favor)');
   if (falta.length){ res.innerHTML = '<div class="msg err">Falta: ' + esc(falta.join(', ')) + '.</div>'; return; }
   var forma = $('selForma').selectedOptions[0] ? $('selForma').selectedOptions[0].textContent : '';
-  var resumen = 'Devuelve: ' + C.devuelve.map(function(x){ return x.sku + ' (' + money(x.precio) + ')'; }).join(', ') +
+  var resumen = (C.tn && C.tn.orden.factura ? 'ESTE ARTÍCULO ESTÁ FACTURADO, CORROBORAR SI ES NECESARIO GENERAR NOTA DE CRÉDITO\n\n' : '') + (C.tn ? 'Cambio de la orden de Tienda Nube #' + C.tn.orden.numero + '\n' : '') + 'Devuelve: ' + C.devuelve.map(function(x){ return x.sku + ' (' + money(x.precio) + ')'; }).join(', ') +
     '\nSe lleva: ' + C.lleva.map(function(x){ return x.sku + ' (' + money(x.precio) + ')'; }).join(', ') +
     '\n' + (t.dif > 0 ? 'Cobra diferencia: ' + money(t.dif) + ' en ' + forma : t.dif < 0 ? 'Saldo a favor: ' + money(-t.dif) + ' (se carga solo en la cta cte de la clienta)' : 'Sin diferencia') +
     '\n\n¿Registrar el cambio en EcommApp?';
